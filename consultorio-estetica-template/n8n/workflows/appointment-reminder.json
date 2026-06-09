@@ -1,0 +1,96 @@
+{
+  "name": "Appointment Reminder 24h",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "minutesInterval": 60 }]
+        }
+      },
+      "id": "cron-trigger",
+      "name": "Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT a.id, a.starts_at, a.reminder_sent,\n       p.name as patient_name, p.whatsapp,\n       t.name as treatment_name\nFROM appointments a\nJOIN patients p ON a.patient_id = p.id\nLEFT JOIN treatments t ON a.treatment_id = t.id\nWHERE a.status = 'scheduled'\n  AND a.reminder_sent = false\n  AND a.starts_at BETWEEN now() + interval '23 hours' AND now() + interval '25 hours'\n  AND p.whatsapp IS NOT NULL"
+      },
+      "id": "get-appointments",
+      "name": "Get Appointments Due for Reminder",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "supabase-db", "name": "Supabase DB" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.length }}", "operation": "larger", "value2": 0 }]
+        }
+      },
+      "id": "has-reminders",
+      "name": "Has Appointments?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const appt = $input.item.json;\nconst date = new Date(appt.starts_at);\nconst formattedDate = date.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });\nconst formattedTime = date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });\n\nreturn {\n  phone: appt.whatsapp.replace(/\\D/g, ''),\n  message: `Hola ${appt.patient_name}! 👋\\n\\nTe recordamos que mañana tenés turno en el consultorio:\\n\\n📅 ${formattedDate}\\n🕐 ${formattedTime}\\n💆 ${appt.treatment_name || 'Consulta'}\\n\\nPara confirmar respondé *SÍ*, para cancelar escribí *CANCELAR*.\\n\\nCualquier consulta estamos a tu disposición 😊`,\n  appointment_id: appt.id\n};"
+      },
+      "id": "build-message",
+      "name": "Build WhatsApp Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v18.0/{{ $env.WHATSAPP_PHONE_ID }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "messaging_product", "value": "whatsapp" },
+            { "name": "to", "value": "={{ $json.phone }}" },
+            { "name": "type", "value": "text" },
+            { "name": "text", "value": "={ \"body\": \"{{ $json.message }}\" }" }
+          ]
+        }
+      },
+      "id": "send-whatsapp",
+      "name": "Send WhatsApp Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 240],
+      "credentials": { "httpHeaderAuth": { "id": "whatsapp-token", "name": "WhatsApp Token" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE appointments SET reminder_sent = true, updated_at = now() WHERE id = '{{ $json.appointment_id }}'"
+      },
+      "id": "mark-sent",
+      "name": "Mark Reminder Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1340, 240],
+      "credentials": { "postgres": { "id": "supabase-db", "name": "Supabase DB" } }
+    }
+  ],
+  "connections": {
+    "Every Hour": { "main": [[{ "node": "Get Appointments Due for Reminder", "type": "main", "index": 0 }]] },
+    "Get Appointments Due for Reminder": { "main": [[{ "node": "Has Appointments?", "type": "main", "index": 0 }]] },
+    "Has Appointments?": { "main": [[{ "node": "Build WhatsApp Message", "type": "main", "index": 0 }], []] },
+    "Build WhatsApp Message": { "main": [[{ "node": "Send WhatsApp Reminder", "type": "main", "index": 0 }]] },
+    "Send WhatsApp Reminder": { "main": [[{ "node": "Mark Reminder Sent", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "appointments" }, { "name": "whatsapp" }],
+  "_comment": "Runs every hour. Queries appointments starting in 23-25h that haven't been reminded yet. Sends WhatsApp message and marks as sent. Requires: WHATSAPP_PHONE_ID env var, supabase-db credential, whatsapp-token credential."
+}

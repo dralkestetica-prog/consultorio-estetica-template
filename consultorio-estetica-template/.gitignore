@@ -1,0 +1,35 @@
+# Environment variables — NEVER commit these
+.env
+.env.local
+.env.production
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Build outputs
+dist/
+build/
+.next/
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+
+# Patient data exports — should never be committed
+exports/
+*_patients*.csv
+*_pacientes*.csv
+*_backup*.xlsx

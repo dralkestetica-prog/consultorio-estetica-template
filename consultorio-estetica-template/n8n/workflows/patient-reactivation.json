@@ -1,0 +1,79 @@
+{
+  "name": "Patient Reactivation — 90 Days Inactive",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 10 * * 1" }] }
+      },
+      "id": "cron-weekly",
+      "name": "Every Monday 10am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT p.id, p.name, p.whatsapp,\n       MAX(a.starts_at) as last_appointment,\n       COUNT(a.id) as total_appointments,\n       ARRAY_AGG(DISTINCT t.name) FILTER (WHERE t.name IS NOT NULL) as treatments\nFROM patients p\nJOIN appointments a ON a.patient_id = p.id AND a.status = 'completed'\nLEFT JOIN treatments t ON a.treatment_id = t.id\nWHERE p.is_active = true\n  AND p.whatsapp IS NOT NULL\n  AND p.deleted_at IS NULL\nGROUP BY p.id, p.name, p.whatsapp\nHAVING MAX(a.starts_at) < now() - interval '90 days'\n   AND MAX(a.starts_at) > now() - interval '180 days'\nORDER BY last_appointment ASC\nLIMIT 20"
+      },
+      "id": "get-inactive",
+      "name": "Get Inactive Patients",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "supabase-db", "name": "Supabase DB" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const patient = $input.item.json;\nconst firstName = patient.name.split(' ')[0];\nconst lastTreatment = patient.treatments?.[0] || 'tu último tratamiento';\nconst daysSince = Math.floor((Date.now() - new Date(patient.last_appointment)) / (1000 * 60 * 60 * 24));\n\nconst messages = [\n  `Hola ${firstName}! 😊 Hace un tiempo que no te vemos por el consultorio y te extrañamos!\\n\\nSi querés retomar tus sesiones de ${lastTreatment} o consultar sobre nuevos tratamientos, escribinos y te sacamos turno enseguida 💆✨`,\n  `Hola ${firstName}! 🌟 Ya pasaron ${daysSince} días desde tu última visita...\\n\\nTenemos novedades y nuevos tratamientos que te pueden interesar. ¿Coordinamos un turno? 😊`,\n  `Hola ${firstName}! 👋 ¿Cómo estás?\\n\\nQueremos recordarte que estamos disponibles para continuar con tus tratamientos. Si necesitás algo o tenés alguna consulta, estamos a tu disposición 🌸`\n];\n\nconst messageIndex = Math.floor(Math.random() * messages.length);\n\nreturn {\n  phone: patient.whatsapp.replace(/\\D/g, ''),\n  message: messages[messageIndex],\n  patient_id: patient.id,\n  patient_name: patient.name\n};"
+      },
+      "id": "build-reactivation",
+      "name": "Build Reactivation Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v18.0/{{ $env.WHATSAPP_PHONE_ID }}/messages",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "messaging_product", "value": "whatsapp" },
+            { "name": "to", "value": "={{ $json.phone }}" },
+            { "name": "type", "value": "text" },
+            { "name": "text", "value": "={ \"body\": \"{{ $json.message }}\" }" }
+          ]
+        }
+      },
+      "id": "send-reactivation",
+      "name": "Send Reactivation Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "credentials": { "httpHeaderAuth": { "id": "whatsapp-token", "name": "WhatsApp Token" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (table_name, record_id, action, new_values, created_at)\nVALUES ('patients', '{{ $json.patient_id }}', 'UPDATE', '{\"reactivation_sent\": true}', now())"
+      },
+      "id": "log-reactivation",
+      "name": "Log Reactivation Attempt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 300],
+      "credentials": { "postgres": { "id": "supabase-db", "name": "Supabase DB" } }
+    }
+  ],
+  "connections": {
+    "Every Monday 10am": { "main": [[{ "node": "Get Inactive Patients", "type": "main", "index": 0 }]] },
+    "Get Inactive Patients": { "main": [[{ "node": "Build Reactivation Message", "type": "main", "index": 0 }]] },
+    "Build Reactivation Message": { "main": [[{ "node": "Send Reactivation Message", "type": "main", "index": 0 }]] },
+    "Send Reactivation Message": { "main": [[{ "node": "Log Reactivation Attempt", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "patients" }, { "name": "whatsapp" }, { "name": "reactivation" }],
+  "_comment": "Runs weekly on Monday at 10am. Targets patients inactive 90-180 days. Sends randomized reactivation message. Limits to 20 per run to avoid spam. Logs each attempt to audit_log."
+}
